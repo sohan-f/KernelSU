@@ -110,7 +110,7 @@
 #error "Unsupported arch"
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+<#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
 #undef REBOOT_SYMBOL
 #define REBOOT_SYMBOL "sys_reboot"
 #undef SYS_READ_SYMBOL
@@ -123,7 +123,7 @@
 #define SYS_FSTAT64_SYMBOL "sys_fstat64"
 #endif
 
-/* allow some architecutres to override `struct pt_regs` */
+/* allow some architectures to override `struct pt_regs` */
 #ifndef __PT_REGS_CAST
 #define __PT_REGS_CAST(x) (x)
 #endif
