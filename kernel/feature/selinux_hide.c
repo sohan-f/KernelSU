@@ -530,7 +530,12 @@ static struct page *ksu_fake_status_page __read_mostly = NULL;
 
 static int ksu_prepare_fake_status_page(void)
 {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
+    extern struct selinux_state selinux_state;
+    struct page *real_page = selinux_kernel_status_page(&selinux_state);
+#else
     struct page *real_page = selinux_kernel_status_page();
+#endif
     struct page *new_page;
     struct selinux_kernel_status *real_status, *fake_status;
 
