@@ -24,6 +24,10 @@ int ksu_install_fd(void);
 int ksu_install_su_fd(void);
 bool ksu_is_su_session_fd(const struct file *filp);
 
+// Reboot-magic driver fd install, shared by the reboot kprobe and
+// the manual hook in kernel/reboot.c (CONFIG_KSU_MANUAL_HOOKS).
+void ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user *arg);
+
 void ksu_supercalls_init(void);
 void ksu_supercalls_exit(void);
 #endif // __KSU_H_SUPERCALL

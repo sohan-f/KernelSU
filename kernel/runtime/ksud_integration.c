@@ -54,6 +54,14 @@ static const char KERNEL_SU_RC[] =
 static void stop_init_rc_hook();
 static void stop_execve_hook();
 
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+// Manual hooks cannot be unregistered like kprobes/table hooks, so
+// gate the hot paths with plain bools flipped off at the same points
+// where the automatic hooks unregister.
+static bool ksu_rc_hook_pending __read_mostly = true;
+static bool ksu_manual_input_active __read_mostly = true;
+#endif
+
 static struct work_struct stop_input_hook_work;
 
 #define MAX_ARG_STRINGS 0x7FFFFFFF
@@ -442,6 +450,9 @@ static void ksu_install_rc_hook(struct file *file)
         return;
     }
     rc_hooked = true;
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    WRITE_ONCE(ksu_rc_hook_pending, false);
+#endif
     stop_init_rc_hook();
 
     // now we can sure that the init process is reading
@@ -477,6 +488,50 @@ static void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *
     fput(file);
 }
 
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+// Called from security_file_permission() via the manual patch.
+void ksu_handle_file_permission(struct file *file)
+{
+    if (likely(!READ_ONCE(ksu_rc_hook_pending)))
+        return;
+    ksu_install_rc_hook(file);
+}
+
+// Called from SYSCALL_DEFINE(newfstat) after cp_new_stat() via the
+// manual patch. Mirrors the post part of ksu_sys_fstat() below.
+void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr)
+{
+    struct file *file;
+    void __user *statbuf;
+    void __user *st_size_ptr;
+    long size, new_size;
+    size_t extra;
+    bool is_rc = false;
+
+    if (!fd || !statbuf_ptr || !*statbuf_ptr)
+        return;
+
+    file = fget(*fd);
+    if (file) {
+        is_rc = is_init_rc(file);
+        fput(file);
+    }
+    if (!is_rc)
+        return;
+
+    load_module_rc_once();
+
+    statbuf = *statbuf_ptr;
+    st_size_ptr = statbuf + offsetof(struct stat, st_size);
+    extra = ksu_rc_len + module_rc_len;
+    if (!copy_from_user_nofault(&size, st_size_ptr, sizeof(long))) {
+        new_size = size + extra;
+        if (copy_to_user_nofault(st_size_ptr, &new_size, sizeof(long)))
+            pr_err("added rc len failed: statbuf 0x%lx\n", (unsigned long)statbuf);
+    }
+}
+#endif
+
 static unsigned int volumedown_pressed_count = 0;
 static unsigned int volumeup_pressed_count = 0;
 
@@ -492,6 +547,10 @@ static bool is_volumeup_enough(unsigned int count)
 
 int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    if (unlikely(!READ_ONCE(ksu_manual_input_active)))
+        return 0;
+#endif
     if (*type == EV_KEY && *code == KEY_VOLUMEDOWN) {
         int val = *value;
         if (val) {
@@ -639,6 +698,7 @@ static long ksu_sys_fstat(const struct pt_regs *regs)
     return ret;
 }
 
+#ifndef CONFIG_KSU_MANUAL_HOOKS
 static int input_handle_event_handler_pre(struct kprobe *p, struct pt_regs *regs)
 {
     unsigned int *type = (unsigned int *)&PT_REGS_PARM2(regs);
@@ -651,10 +711,15 @@ static struct kprobe input_event_kp = {
     .symbol_name = "input_event",
     .pre_handler = input_handle_event_handler_pre,
 };
+#endif
 
 static void do_stop_input_hook(struct work_struct *work)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    WRITE_ONCE(ksu_manual_input_active, false);
+#else
     unregister_kprobe(&input_event_kp);
+#endif
 }
 
 static void stop_init_rc_hook()
@@ -677,6 +742,7 @@ void ksu_stop_input_hook_runtime(void)
 // ksud: module support
 void __init ksu_ksud_init()
 {
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     int ret;
 
     ksu_syscall_table_hook(__NR_read, ksu_sys_read, &orig_sys_read);
@@ -684,6 +750,7 @@ void __init ksu_ksud_init()
 
     ret = register_kprobe(&input_event_kp);
     pr_info("ksud: input_event_kp: %d\n", ret);
+#endif
 
     INIT_WORK(&stop_input_hook_work, do_stop_input_hook);
 }
@@ -693,7 +760,9 @@ void __exit ksu_ksud_exit()
     // TODO:
     // this should be done before unregister vfs_read_kp
     // stop_init_rc_hook();
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     unregister_kprobe(&input_event_kp);
+#endif
 
     if (module_rc_buf) {
         free_module_rc();

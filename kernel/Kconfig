@@ -35,6 +35,19 @@ config KSU_DISABLE_POLICY
 	  Escalation will always use the default full root profile, and
 	  non-root handling will follow the global umount policy only.
 
+config KSU_MANUAL_HOOKS
+	bool "Manual kernel hooks (requires manual patches in the kernel tree)"
+	depends on KSU
+	default n
+	help
+	  Use manual in-tree hook calls in fs/exec.c, fs/open.c, fs/stat.c,
+	  security/security.c, security/selinux/, kernel/reboot.c and
+	  drivers/input/input.c instead of the kprobe/tracepoint syscall
+	  hook manager and automatic LSM registration. The kernel tree
+	  must carry the matching manual hook patches; without them
+	  sucompat and ksud boot integration will not work. Built-in
+	  (CONFIG_KSU=y) builds are the intended use.
+
 config KSU_X86_PATCH_SYSCALL_DISPATCHER
 	bool "Dynamically patch x64's hardened syscall dispatcher to support syscall hooks"
 	depends on KSU && X86_64

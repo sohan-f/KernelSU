@@ -10,6 +10,7 @@
 #include "uapi/selinux.h"
 #include "klog.h" // IWYU pragma: keep
 #include "selinux.h"
+#include "feature/selinux_hide.h"
 #include "sepolicy.h"
 #include "ss/services.h"
 #include "linux/lsm_audit.h" // IWYU pragma: keep
@@ -518,6 +519,9 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
             pr_err("sepol: cmd #%u failed, cmd=%u subcmd=%u.\n", cmd_index, header.cmd, header.subcmd);
         } else {
             success_cmd_count++;
+            // Track applied types/rules so selinux_hide can hide
+            // them from app processes as well.
+            ksu_hide_track_sepolicy_cmd(header.cmd, args);
         }
         cmd_index++;
     }

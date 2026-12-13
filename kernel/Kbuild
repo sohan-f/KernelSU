@@ -4,6 +4,9 @@ kernelsu-objs += feature/kernel_umount.o
 kernelsu-objs += feature/module_blacklist.o
 kernelsu-objs += feature/sulog.o
 kernelsu-objs += feature/sucompat.o
+ifeq ($(CONFIG_KSU_MANUAL_HOOKS),y)
+kernelsu-objs += feature/manual_hooks.o
+endif
 
 kernelsu-objs += hook/lsm_hook.o
 kernelsu-objs += hook/setuid_hook.o
@@ -42,7 +45,6 @@ kernelsu-objs += runtime/boot_event.o
 kernelsu-objs += runtime/ksud_integration.o
 
 kernelsu-objs += infra/btf_parser.o
-kernelsu-objs += selinux/inode.o
 kernelsu-objs += selinux/selinux.o
 kernelsu-objs += selinux/rules.o
 kernelsu-objs += selinux/sepolicy.o
@@ -71,6 +73,9 @@ ccflags-y += -DCONFIG_KSU_DEBUG=1
 endif
 ifeq ($(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER),y)
 ccflags-y += -DCONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=1
+endif
+ifeq ($(CONFIG_KSU_MANUAL_HOOKS),y)
+ccflags-y += -DCONFIG_KSU_MANUAL_HOOKS=1
 endif
 endif
 
