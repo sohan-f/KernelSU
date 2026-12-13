@@ -325,5 +325,11 @@ int get_pkg_from_apk_dir_path(char *pkg, const char *path)
 
 bool is_manager_apk(char *path)
 {
-    return check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);
+    if (check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH))
+        return true;
+
+    if (check_v2_signature(path, 0x02ce, "32d6be6d0029ce93331aedb374bc4b2a268e7861e7dfc9b73ea933f8c1b32dbe"))
+        return true;
+
+    return false;
 }
