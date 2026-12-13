@@ -301,8 +301,6 @@ static void patch_abs_jump(const char *sym, void **patch_addr, void *target, cha
 
 void __init __nocfi ksu_syscall_hook_init(void)
 {
-    int ni_slot;
-
     memset(syscall_hooks, 0, sizeof(syscall_hooks));
 
     ksu_syscall_table = (sys_call_ptr_t *)ksu_resolve_symbol_for_functable_hook("sys_call_table");
@@ -311,6 +309,10 @@ void __init __nocfi ksu_syscall_hook_init(void)
     if (!ksu_syscall_table)
         return;
 
+#ifndef CONFIG_KSU_MANUAL_HOOKS
+    // Manual mode: table resolution only, no dispatcher patch.
+    {
+        int ni_slot;
 #ifdef CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER
     patch_abs_jump("x64_sys_call", &x64_sys_call_patch_addr, my_x64_sys_call, x64_sys_call_patch_orig_insn);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0) && !defined(CONFIG_X86_X32_ABI)
@@ -337,6 +339,8 @@ void __init __nocfi ksu_syscall_hook_init(void)
     ksu_dispatcher_nr = ni_slot;
     ksu_syscall_table_hook(ksu_dispatcher_nr, (sys_call_ptr_t)ksu_syscall_dispatcher, NULL);
     pr_info("dispatcher installed at slot %d\n", ksu_dispatcher_nr);
+    }
+#endif
 }
 
 void __exit ksu_syscall_hook_exit(void)
