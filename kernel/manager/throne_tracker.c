@@ -258,52 +258,68 @@ void track_throne(bool prune_only)
     struct list_head uid_list;
     INIT_LIST_HEAD(&uid_list);
 
-    char chr = 0;
-    loff_t pos = 0;
-    loff_t line_start = 0;
+    // Heap chunk: a 4 KiB stack array here blows the 2048-byte frame limit.
+    char *chunk = kmalloc(4096, GFP_KERNEL);
     char buf[KSU_MAX_PACKAGE_NAME];
-    for (;;) {
-        ssize_t count = kernel_read(fp, &chr, sizeof(chr), &pos);
-        if (count != sizeof(chr))
-            break;
-        if (chr != '\n')
-            continue;
 
-        count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
-        if (count <= 0) {
-            break;
-        }
-        buf[count] = '\0';
+    if (!chunk) {
+        filp_close(fp, 0);
+        goto out;
+    }
+    size_t line_len = 0;
+    loff_t pos = 0;
+    bool stop = false;
+    while (!stop) {
+        ssize_t count = kernel_read(fp, chunk, 4096, &pos);
+        ssize_t i;
 
-        struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
-        if (!data) {
-            filp_close(fp, 0);
-            goto out;
-        }
-
-        char *tmp = buf;
-        const char *delim = " ";
-        char *package = strsep(&tmp, delim);
-        char *uid = strsep(&tmp, delim);
-        if (!uid || !package) {
-            kfree(data);
-            pr_err("update_uid: package or uid is NULL!\n");
+        if (count <= 0)
             break;
-        }
 
-        u32 res;
-        if (kstrtou32(uid, 10, &res)) {
-            kfree(data);
-            pr_err("update_uid: uid parse err\n");
-            break;
+        for (i = 0; i < count; i++) {
+            char chr = chunk[i];
+
+            if (chr != '\n') {
+                if (line_len < sizeof(buf) - 1)
+                    buf[line_len++] = chr;
+                continue;
+            }
+
+            buf[line_len] = '\0';
+
+            struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
+            if (!data) {
+                kfree(chunk);
+                filp_close(fp, 0);
+                goto out;
+            }
+
+            char *tmp = buf;
+            const char *delim = " ";
+            char *package = strsep(&tmp, delim);
+            char *uid = strsep(&tmp, delim);
+            if (!uid || !package) {
+                kfree(data);
+                pr_err("update_uid: package or uid is NULL!\n");
+                stop = true;
+                break;
+            }
+
+            u32 res;
+            if (kstrtou32(uid, 10, &res)) {
+                kfree(data);
+                pr_err("update_uid: uid parse err\n");
+                stop = true;
+                break;
+            }
+            data->uid = res;
+            strscpy(data->package, package, sizeof(data->package));
+            list_add_tail(&data->list, &uid_list);
+            line_len = 0;
         }
-        data->uid = res;
-        strscpy(data->package, package, sizeof(data->package));
-        list_add_tail(&data->list, &uid_list);
-        // reset line start
-        line_start = pos;
     }
     filp_close(fp, 0);
+    kfree(chunk);
 
     // now update uid list
     struct uid_data *np;
