@@ -199,8 +199,6 @@ bool ksu_has_syscall_hook(int nr)
 
 void __init ksu_syscall_hook_init(void)
 {
-    int ni_slot;
-
     memset(syscall_hooks, 0, sizeof(syscall_hooks));
 
     ksu_syscall_table = (syscall_fn_t *)ksu_resolve_symbol_for_functable_hook("sys_call_table");
@@ -209,15 +207,22 @@ void __init ksu_syscall_hook_init(void)
     if (!ksu_syscall_table)
         return;
 
-    // Find one ni_syscall slot for the dispatcher
-    if (ksu_find_ni_syscall_slots(&ni_slot, 1) < 1) {
-        pr_err("failed to find ni_syscall slot for dispatcher\n");
-        return;
-    }
+#ifndef CONFIG_KSU_MANUAL_HOOKS
+    // Manual mode: table resolution only, no dispatcher patch.
+    {
+        int ni_slot;
 
-    ksu_dispatcher_nr = ni_slot;
-    ksu_syscall_table_hook(ksu_dispatcher_nr, (syscall_fn_t)ksu_syscall_dispatcher, NULL);
-    pr_info("dispatcher installed at slot %d\n", ksu_dispatcher_nr);
+        // Find one ni_syscall slot for the dispatcher
+        if (ksu_find_ni_syscall_slots(&ni_slot, 1) < 1) {
+            pr_err("failed to find ni_syscall slot for dispatcher\n");
+            return;
+        }
+
+        ksu_dispatcher_nr = ni_slot;
+        ksu_syscall_table_hook(ksu_dispatcher_nr, (syscall_fn_t)ksu_syscall_dispatcher, NULL);
+        pr_info("dispatcher installed at slot %d\n", ksu_dispatcher_nr);
+    }
+#endif
 }
 
 void __exit ksu_syscall_hook_exit(void)

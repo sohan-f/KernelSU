@@ -13,6 +13,8 @@
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_observer.h"
 #include "manager/throne_tracker.h"
+#include "feature/sucompat.h"
+#include "hook/setuid_hook.h"
 #include "hook/syscall_event_bridge.h"
 #include "hook/syscall_hook_manager.h"
 #include "hook/lsm_hook.h"
@@ -156,7 +158,9 @@ int __init kernelsu_init(void)
     ksu_feature_init();
     ksu_sulog_init();
     ksu_adb_root_init();
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     ksu_lsm_hook_init();
+#endif
     ksu_selinux_hide_init();
     ksu_shell_su_adb_only_init();
 
@@ -179,10 +183,17 @@ int __init kernelsu_init(void)
         ksu_load_allow_list();
 
         ksu_stop_ksud_execve_hook();
+#ifndef CONFIG_KSU_MANUAL_HOOKS
         ksu_syscall_hook_manager_init();
+#else
+        // Feature handlers manual mode must register itself.
+        ksu_setuid_hook_init();
+        ksu_sucompat_init();
+#endif
 
         ksu_throne_tracker_init();
         ksu_observer_init();
+        ksu_ksud_init();
         ksu_file_wrapper_init();
 
         ksu_boot_completed = true;
@@ -196,7 +207,13 @@ int __init kernelsu_init(void)
         }
 
     } else {
+#ifndef CONFIG_KSU_MANUAL_HOOKS
         ksu_syscall_hook_manager_init();
+#else
+        // Feature handlers manual mode must register itself.
+        ksu_setuid_hook_init();
+        ksu_sucompat_init();
+#endif
 
         ksu_allowlist_init();
 
@@ -220,12 +237,18 @@ int __init kernelsu_init(void)
 void __exit kernelsu_exit(void)
 {
     // Phase 1: Stop all hooks first to prevent new callbacks
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     ksu_syscall_hook_manager_exit();
+#else
+    // Manual: unregister only the feature handlers registered above.
+    ksu_sucompat_exit();
+    ksu_setuid_hook_exit();
+#endif
 
     ksu_supercalls_exit();
 
+    ksu_ksud_exit();
     if (!ksu_late_loaded) {
-        ksu_ksud_exit();
         ksu_preinit_exit();
     }
 
@@ -241,7 +264,9 @@ void __exit kernelsu_exit(void)
 
     ksu_shell_su_adb_only_exit();
     ksu_selinux_hide_exit();
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     ksu_lsm_hook_exit();
+#endif
     ksu_adb_root_exit();
     ksu_sulog_exit();
     ksu_feature_exit();
