@@ -22,7 +22,13 @@
  * the type/rule lists from concurrent readers.
  */
 
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 #include <linux/cleanup.h>
+#endif
+#ifndef __cleanup
+#define __cleanup(func) __attribute__((cleanup(func)))
+#endif
 #include <linux/cred.h>
 #include <linux/err.h>
 #include <linux/gfp.h>
