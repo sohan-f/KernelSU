@@ -9,7 +9,10 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#include <asm/ptrace.h>
+#include <asm/unistd.h>
 
+#include "arch.h"
 #include "klog.h" // IWYU pragma: keep
 #include "util.h"
 #include "hook/syscall_hook.h"
@@ -158,6 +161,78 @@ bool ksu_preinit_handle_execve(const char __user **filename_user, const char __u
         *filename_user = orig_filename;
         ksu_close_fd(fd);
         *ret = ksu_syscall_table[orig_nr](regs);
+    }
+    return true;
+}
+
+// Manual variant: nested exec returns with the runner installed; caller blanks the outer
+// pathname. On failure return false and boot without preinit.
+bool ksu_preinit_handle_execve_manual(const char *kernel_filename,
+                                      const char __user *const __user *argv_native,
+                                      const char __user *const __user *envp_native)
+{
+    struct pt_regs regs = { 0 };
+    const char __user *fd_path_user;
+    struct file *file;
+    struct path p;
+    char fd_path[32];
+    int fd, len;
+    long ret;
+
+    if (likely(!READ_ONCE(ksu_preinit_file)))
+        return false;
+
+    if (!kernel_filename || strcmp(kernel_filename, INIT_PATH))
+        return false;
+
+    if (!is_selinux_setup(argv_native))
+        return false;
+
+    // One shot: the runner's own exec of the real init must pass through.
+    file = xchg(&ksu_preinit_file, NULL);
+    if (!file)
+        return false;
+
+    fd = get_unused_fd_flags(O_CLOEXEC);
+    if (fd < 0) {
+        pr_err("preinit: get fd failed: %d\n", fd);
+        fput(file);
+        return false;
+    }
+    fd_install(fd, file);
+
+    len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    if (kern_path(fd_path, LOOKUP_FOLLOW, &p)) {
+        pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
+        ksu_close_fd(fd);
+        return false;
+    }
+    path_put(&p);
+
+    fd_path_user = userspace_stack_buffer(fd_path, len + 1);
+    if (!fd_path_user) {
+        ksu_close_fd(fd);
+        return false;
+    }
+
+    PT_REGS_SYSCALL_PARM1(&regs) = AT_FDCWD;
+    PT_REGS_PARM2(&regs) = (unsigned long)fd_path_user;
+    PT_REGS_PARM3(&regs) = (unsigned long)argv_native;
+    PT_REGS_SYSCALL_PARM4(&regs) = (unsigned long)envp_native;
+    PT_REGS_PARM5(&regs) = 0;
+
+    if (!ksu_syscall_table) {
+        pr_err("preinit: syscall table unresolved, booting without preinit\n");
+        ksu_close_fd(fd);
+        return false;
+    }
+
+    pr_info("preinit: exec runner via %s (manual)\n", fd_path);
+    ret = ksu_syscall_table[__NR_execveat](&regs);
+    if (ret < 0) {
+        pr_err("preinit: exec runner failed: %ld, booting without preinit\n", ret);
+        ksu_close_fd(fd);
+        return false;
     }
     return true;
 }

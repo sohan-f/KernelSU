@@ -54,6 +54,12 @@ static const char KERNEL_SU_RC[] =
 static void stop_init_rc_hook();
 static void stop_execve_hook();
 
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+// Manual hooks cannot be unregistered; gate hot paths with plain bools.
+static bool ksu_rc_hook_pending __read_mostly = true;
+static bool ksu_manual_input_active __read_mostly = true;
+#endif
+
 static struct work_struct stop_input_hook_work;
 
 #define MAX_ARG_STRINGS 0x7FFFFFFF
@@ -157,6 +163,15 @@ void ksu_handle_execveat_ksud(const char *path, struct user_arg_ptr *argv)
     static const char system_bin_init[] = "/system/bin/init";
     static bool init_second_stage_executed = false;
 
+    // Only pid 1/init/zygote execs are real milestones; manual hooks run pre-permission on every exec.
+    if (!(current->pid == 1 || is_init(current_cred()) || is_zygote(current_cred()))) {
+        if (!memcmp(path, system_bin_init, sizeof(system_bin_init) - 1) ||
+            !memcmp(path, app_process, sizeof(app_process) - 1))
+            pr_info_ratelimited("ksud: milestone exec blocked by identity gate: pid=%d comm=%s path=%.*s\n",
+                                current->pid, current->comm, (int)strnlen(path, 64), path);
+        return;
+    }
+
     // https://cs.android.com/android/platform/superproject/+/android-16.0.0_r2:system/core/init/main.cpp;l=77
     if (unlikely(!memcmp(path, system_bin_init, sizeof(system_bin_init) - 1) && argv)) {
         char buf[16];
@@ -232,8 +247,8 @@ static void load_module_rc_once(void)
 
     if (loaded)
         return;
-    loaded = true;
     if (ksu_no_custom_rc) {
+        loaded = true;
         pr_info("custom rc is disabled\n");
         return;
     }
@@ -245,6 +260,7 @@ static void load_module_rc_once(void)
         pr_info("module rc: open %s failed: %ld\n", path, PTR_ERR(f));
         goto out_revert_creds;
     }
+    loaded = true;
 
     if (!S_ISREG(file_inode(f)->i_mode)) {
         pr_warn("module rc: %s is not a regular file\n", path);
@@ -442,6 +458,9 @@ static void ksu_install_rc_hook(struct file *file)
         return;
     }
     rc_hooked = true;
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    WRITE_ONCE(ksu_rc_hook_pending, false);
+#endif
     stop_init_rc_hook();
 
     // now we can sure that the init process is reading
@@ -477,6 +496,55 @@ static void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *
     fput(file);
 }
 
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+void ksu_handle_file_permission(struct file *file)
+{
+    if (likely(!READ_ONCE(ksu_rc_hook_pending)))
+        return;
+    // comm is spoofable via prctl; only pid 1 reads init.rc.
+    if (current->pid != 1)
+        return;
+    ksu_install_rc_hook(file);
+}
+
+void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr)
+{
+    struct file *file;
+    void __user *statbuf;
+    void __user *st_size_ptr;
+    long size, new_size;
+    size_t extra;
+    bool is_rc = false;
+
+    if (!fd || !statbuf_ptr || !*statbuf_ptr)
+        return;
+
+    // Stop inflating once appended rc is consumed; pending is already false by fstat time
+    // (hook installs on open), so it cannot gate this.
+    if (READ_ONCE(ksu_rc_pos) >= (ssize_t)ksu_rc_len && READ_ONCE(module_rc_pos) >= (ssize_t)module_rc_len)
+        return;
+
+    file = fget(*fd);
+    if (file) {
+        is_rc = is_init_rc(file);
+        fput(file);
+    }
+    if (!is_rc)
+        return;
+
+    load_module_rc_once();
+
+    statbuf = *statbuf_ptr;
+    st_size_ptr = statbuf + offsetof(struct stat, st_size);
+    extra = ksu_rc_len + module_rc_len;
+    if (!copy_from_user_nofault(&size, st_size_ptr, sizeof(long))) {
+        new_size = size + extra;
+        if (copy_to_user_nofault(st_size_ptr, &new_size, sizeof(long)))
+            pr_err("added rc len failed: statbuf 0x%lx\n", (unsigned long)statbuf);
+    }
+}
+#endif
+
 static unsigned int volumedown_pressed_count = 0;
 static unsigned int volumeup_pressed_count = 0;
 
@@ -492,6 +560,10 @@ static bool is_volumeup_enough(unsigned int count)
 
 int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    if (unlikely(!READ_ONCE(ksu_manual_input_active)))
+        return 0;
+#endif
     if (*type == EV_KEY && *code == KEY_VOLUMEDOWN) {
         int val = *value;
         if (val) {
@@ -564,6 +636,7 @@ static void ksu_execve_hook_ksud_common(const char __user *filename_user, const 
 
     memset(path, 0, sizeof(path));
     ret = strncpy_from_user(path, fn, 32);
+    path[sizeof(path) - 1] = '\0';
     if (ret < 0) {
         pr_err("Access filename failed for execve_handler_pre\n");
         return;
@@ -639,6 +712,7 @@ static long ksu_sys_fstat(const struct pt_regs *regs)
     return ret;
 }
 
+#ifndef CONFIG_KSU_MANUAL_HOOKS
 static int input_handle_event_handler_pre(struct kprobe *p, struct pt_regs *regs)
 {
     unsigned int *type = (unsigned int *)&PT_REGS_PARM2(regs);
@@ -651,16 +725,23 @@ static struct kprobe input_event_kp = {
     .symbol_name = "input_event",
     .pre_handler = input_handle_event_handler_pre,
 };
+#endif
 
 static void do_stop_input_hook(struct work_struct *work)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOKS
+    WRITE_ONCE(ksu_manual_input_active, false);
+#else
     unregister_kprobe(&input_event_kp);
+#endif
 }
 
 static void stop_init_rc_hook()
 {
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     ksu_syscall_table_unhook(__NR_read);
     ksu_syscall_table_unhook(__NR_fstat);
+#endif
     pr_info("unregister init_rc syscall hook\n");
 }
 
@@ -677,13 +758,18 @@ void ksu_stop_input_hook_runtime(void)
 // ksud: module support
 void __init ksu_ksud_init()
 {
+#ifndef CONFIG_KSU_MANUAL_HOOKS
     int ret;
 
-    ksu_syscall_table_hook(__NR_read, ksu_sys_read, &orig_sys_read);
-    ksu_syscall_table_hook(__NR_fstat, ksu_sys_fstat, &orig_sys_fstat);
+    // Late load skips rc/input registration; INIT_WORK still required for manual input scheduling.
+    if (!ksu_late_loaded) {
+        ksu_syscall_table_hook(__NR_read, ksu_sys_read, &orig_sys_read);
+        ksu_syscall_table_hook(__NR_fstat, ksu_sys_fstat, &orig_sys_fstat);
 
-    ret = register_kprobe(&input_event_kp);
-    pr_info("ksud: input_event_kp: %d\n", ret);
+        ret = register_kprobe(&input_event_kp);
+        pr_info("ksud: input_event_kp: %d\n", ret);
+    }
+#endif
 
     INIT_WORK(&stop_input_hook_work, do_stop_input_hook);
 }
@@ -693,7 +779,11 @@ void __exit ksu_ksud_exit()
     // TODO:
     // this should be done before unregister vfs_read_kp
     // stop_init_rc_hook();
-    unregister_kprobe(&input_event_kp);
+    cancel_work_sync(&stop_input_hook_work);
+#ifndef CONFIG_KSU_MANUAL_HOOKS
+    if (!ksu_late_loaded)
+        unregister_kprobe(&input_event_kp);
+#endif
 
     if (module_rc_buf) {
         free_module_rc();
