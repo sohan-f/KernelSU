@@ -12,4 +12,10 @@ void ksu_execve_hook_ksud(const struct pt_regs *regs);
 void ksu_execveat_hook_ksud(const struct pt_regs *regs);
 void ksu_stop_input_hook_runtime(void);
 
+// Manual entry points (ksud_integration.c), called from manual_hooks.c.
+struct file;
+struct stat;
+void ksu_handle_file_permission(struct file *file);
+void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);
+
 #endif

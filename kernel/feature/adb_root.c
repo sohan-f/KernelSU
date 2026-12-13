@@ -177,6 +177,11 @@ static long do_ksu_adb_root_handle_execve(const char __user *filename_user, stru
     return 0;
 }
 
+bool ksu_adb_root_is_enabled(void)
+{
+    return static_branch_unlikely(&ksu_adb_root);
+}
+
 long ksu_adb_root_handle_execve(struct pt_regs *regs)
 {
     if (static_branch_unlikely(&ksu_adb_root)) {
