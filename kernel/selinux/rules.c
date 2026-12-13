@@ -10,6 +10,7 @@
 #include "uapi/selinux.h"
 #include "klog.h" // IWYU pragma: keep
 #include "selinux.h"
+#include "feature/selinux_hide.h"
 #include "sepolicy.h"
 #include "ss/services.h"
 #include "linux/lsm_audit.h" // IWYU pragma: keep
@@ -54,6 +55,8 @@ void apply_kernelsu_rules()
     mutex_lock(&selinux_state.policy_mutex);
 
     old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
+#ifndef CONFIG_KSU_MANUAL_HOOKS
+    // Tiny hide never reads the backup; skip the dup in manual mode.
     backup_sepolicy = ksu_dup_sepolicy(old_pol);
     if (IS_ERR(backup_sepolicy)) {
         pr_err("failed to create backup sepolicy: %ld\n", PTR_ERR(backup_sepolicy));
@@ -76,6 +79,7 @@ void apply_kernelsu_rules()
             }
         }
     }
+#endif
     pol = ksu_dup_sepolicy(old_pol);
     if (IS_ERR(pol)) {
         pr_err("failed to dup selinux_policy: %ld\n", PTR_ERR(pol));
@@ -518,6 +522,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
             pr_err("sepol: cmd #%u failed, cmd=%u subcmd=%u.\n", cmd_index, header.cmd, header.subcmd);
         } else {
             success_cmd_count++;
+            ksu_hide_track_sepolicy_cmd(header.cmd, args);
         }
         cmd_index++;
     }
