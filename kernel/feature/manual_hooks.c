@@ -113,17 +113,23 @@ static char __user *ksu_manual_sh_user_path(void)
 
 static bool ksu_manual_user_filename_is_su(const char __user *filename_user)
 {
-    char path[sizeof(SU_PATH) + 1];
+    char path[sizeof(SU_PATH)];
+    const char __user *name = (const char __user *)untagged_addr((unsigned long)filename_user);
+    u64 word;
+    long len;
 
     if (!filename_user)
         return false;
 
-    memset(path, 0, sizeof(path));
-    if (strncpy_from_user(path, (const char __user *)untagged_addr((unsigned long)filename_user),
-                          sizeof(path) - 1) < 0)
+    // stat/access are hot and almost never name su; reject on the first
+    // word instead of paying for a user copy.
+    if (get_user(word, (const u64 __user *)name))
+        return false;
+    if (memcmp(&word, "/system/", sizeof(word)))
         return false;
 
-    return !memcmp(path, SU_PATH, sizeof(SU_PATH));
+    len = strncpy_from_user(path, name, sizeof(path));
+    return len == sizeof(SU_PATH) - 1 && !memcmp(path, SU_PATH, sizeof(SU_PATH) - 1);
 }
 
 static int ksu_manual_redirect_user_filename(const char __user **filename_user)
@@ -244,7 +250,7 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, voi
     kname = filename->name;
 
     // Nested re-entries (empty path, /proc/self/fd/N): no path to match, no sulog.
-    if (kname[0] == '\0' || !strncmp(kname, "/proc/self/fd/", sizeof("/proc/self/fd/") - 1))
+    if (kname[0] == '\0' || (!memcmp(kname, "/proc/se", 8) && !memcmp(kname + 8, "lf/fd/", 6)))
         return 0;
 
 #ifdef CONFIG_COMPAT

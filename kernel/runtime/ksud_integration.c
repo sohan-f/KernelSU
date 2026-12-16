@@ -11,6 +11,7 @@
 #include <linux/fs.h>
 #include <linux/version.h>
 #include <linux/input-event-codes.h>
+#include <linux/jump_label.h>
 #include <linux/kprobes.h>
 #include <linux/printk.h>
 #include <linux/types.h>
@@ -55,9 +56,10 @@ static void stop_init_rc_hook();
 static void stop_execve_hook();
 
 #ifdef CONFIG_KSU_MANUAL_HOOKS
-// Manual hooks cannot be unregistered; gate hot paths with plain bools.
-static bool ksu_rc_hook_pending __read_mostly = true;
-static bool ksu_manual_input_active __read_mostly = true;
+// Manual hooks cannot be unregistered; static keys keep the disabled case a
+// patched nop on the read/write and input hot paths.
+static DEFINE_STATIC_KEY_TRUE(ksu_rc_hook_key);
+static DEFINE_STATIC_KEY_TRUE(ksu_input_hook_key);
 #endif
 
 static struct work_struct stop_input_hook_work;
@@ -459,7 +461,7 @@ static void ksu_install_rc_hook(struct file *file)
     }
     rc_hooked = true;
 #ifdef CONFIG_KSU_MANUAL_HOOKS
-    WRITE_ONCE(ksu_rc_hook_pending, false);
+    static_branch_disable(&ksu_rc_hook_key);
 #endif
     stop_init_rc_hook();
 
@@ -499,7 +501,7 @@ static void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *
 #ifdef CONFIG_KSU_MANUAL_HOOKS
 void ksu_handle_file_permission(struct file *file)
 {
-    if (likely(!READ_ONCE(ksu_rc_hook_pending)))
+    if (!static_branch_unlikely(&ksu_rc_hook_key))
         return;
     // comm is spoofable via prctl; only pid 1 reads init.rc.
     if (current->pid != 1)
@@ -561,7 +563,7 @@ static bool is_volumeup_enough(unsigned int count)
 int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value)
 {
 #ifdef CONFIG_KSU_MANUAL_HOOKS
-    if (unlikely(!READ_ONCE(ksu_manual_input_active)))
+    if (!static_branch_unlikely(&ksu_input_hook_key))
         return 0;
 #endif
     if (*type == EV_KEY && *code == KEY_VOLUMEDOWN) {
@@ -730,7 +732,7 @@ static struct kprobe input_event_kp = {
 static void do_stop_input_hook(struct work_struct *work)
 {
 #ifdef CONFIG_KSU_MANUAL_HOOKS
-    WRITE_ONCE(ksu_manual_input_active, false);
+    static_branch_disable(&ksu_input_hook_key);
 #else
     unregister_kprobe(&input_event_kp);
 #endif
