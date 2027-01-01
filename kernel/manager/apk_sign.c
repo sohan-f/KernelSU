@@ -124,22 +124,31 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
         return false;
     }
 
-    char cert[CERT_MAX_LENGTH];
-    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+    char *memory = kmalloc(CERT_MAX_LENGTH + SHA256_DIGEST_SIZE + SHA256_DIGEST_SIZE * 2 + 1, GFP_KERNEL);
+    if (!memory)
         return false;
 
-    unsigned char digest[SHA256_DIGEST_SIZE];
+    char *cert = memory;
+    unsigned char *digest = (unsigned char *)(cert + CERT_MAX_LENGTH);
+    char *hash_str = (char *)(digest + SHA256_DIGEST_SIZE);
+    bool ret = false;
+
+    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+        goto out;
+
     if (ksu_sha256(cert, certificate_size, digest)) {
         pr_info("sha256 error\n");
-        return false;
+        goto out;
     }
 
-    char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
     hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
 
     bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
     pr_info("sha256: %s, expected: %s\n", hash_str, expected_sha256);
-    return strcmp(expected_sha256, hash_str) == 0;
+    ret = strcmp(expected_sha256, hash_str) == 0;
+out:
+    kfree(memory);
+    return ret;
 }
 
 static __always_inline bool check_v2_signature(char *path, unsigned expected_size, const char *expected_sha256)

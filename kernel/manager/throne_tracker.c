@@ -159,14 +159,18 @@ static void search_manager(const char *path, int depth, struct list_head *uid_da
     INIT_LIST_HEAD(&data_path_list);
     unsigned long data_app_magic = 0;
 
+    char *memory = kmalloc(sizeof(struct data_path) + DATA_PATH_LEN, GFP_KERNEL);
+    if (!memory)
+        return;
+
     // First depth
-    struct data_path data;
-    strscpy(data.dirpath, path, DATA_PATH_LEN);
-    data.depth = depth;
-    list_add_tail(&data.list, &data_path_list);
+    struct data_path *data = (struct data_path *)memory;
+    strscpy(data->dirpath, path, DATA_PATH_LEN);
+    data->depth = depth;
+    list_add_tail(&data->list, &data_path_list);
 
     // we put the apk path we collected here
-    char candidate_path[DATA_PATH_LEN];
+    char *candidate_path = memory + sizeof(struct data_path);
     candidate_path[0] = 0;
 
     for (i = depth; i >= 0; i--) {
@@ -224,10 +228,12 @@ static void search_manager(const char *path, int depth, struct list_head *uid_da
 
         skip_iterate:
             list_del(&pos->list);
-            if (pos != &data)
+            if (pos != data)
                 kfree(pos);
         }
     }
+
+    kfree(memory);
 }
 
 static bool is_uid_exist(uid_t uid, char *package, void *data)
